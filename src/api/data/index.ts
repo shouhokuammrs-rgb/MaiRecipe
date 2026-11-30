@@ -3,7 +3,7 @@
 // D1 には RLS が無いので、ここで必ず group_id を条件に入れる（docs/spec.md §6）。
 // D1 は1つのクエリに渡せる値が100個までなので、id の IN リストは使わず group_id で絞る。
 import type { ShopSection } from "../../shared/constants";
-import type { DealItem } from "../../shared/deals";
+import { DEAL_ROWS_MAX, type DealItem } from "../../shared/deals";
 import { resolveShopOrder } from "../../shared/shop-order";
 import {
   and,
@@ -1635,8 +1635,14 @@ export function forGroup(db: Db, groupId: string) {
       const seen = new Set(
         have.map((r) => sig({ ...r, from: r.fromDay, until: r.untilDay })),
       );
+      // 覚えておく品には上限を置く（期限切れを除いた今の行数から、入る分だけ足す）
+      const room = Math.max(
+        0,
+        DEAL_ROWS_MAX - have.filter((r) => r.untilDay >= today).length,
+      );
       const rows = items
         .filter((i) => i.until >= today && !seen.has(sig({ ...i, store })))
+        .slice(0, room)
         .map((i) => ({
           id: newId(),
           groupId,

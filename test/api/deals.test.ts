@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { todayJst, addDays } from "../../src/shared/dates";
+import { stopAt } from "../../src/shared/ai-usage";
 import { api, sampleRecipe, signUp } from "./helpers";
 
 // 今日の安いもの（DEC-040）。本物の AI・YouTube は呼ばない
@@ -234,39 +235,59 @@ describe("買い物リストに値段の印が付く", () => {
 });
 
 describe("POST /api/deals/videos", () => {
-  const mockYoutube = (items: unknown[]) => {
+  /** チラシの読み取り（Gemini）と動画の検索（YouTube）の両方の代役 */
+  const mockBoth = (search: () => Response) => {
+    E.GEMINI_API_KEY = "k";
     E.YOUTUBE_API_KEY = "yk";
     const seen: { url: string; key: string | null }[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const u = String(input instanceof Request ? input.url : input);
+      if (u.includes("generativelanguage.googleapis.com")) {
+        await new Response(init?.body).text();
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ text: flyer(TODAY_ITEMS) }] } },
+            ],
+          }),
+        );
+      }
       seen.push({
         url: u,
         key: new Headers(init?.headers).get("x-goog-api-key"),
       });
-      if (u.includes("/youtube/v3/search"))
-        return new Response(JSON.stringify({ items }));
+      if (u.includes("/youtube/v3/search")) return search();
       return new Response("not found", { status: 404 });
     });
     return seen;
   };
+  const found = (items: unknown[]) => () =>
+    new Response(JSON.stringify({ items }));
   const hit = (videoId: string, title: string) => ({
     id: { videoId },
     snippet: { title, channelTitle: "ダミーキッチン" },
   });
   const find = (me: string, names: unknown) =>
     api(me, "/deals/videos", { method: "POST", body: { names } });
+  const ready = async () => {
+    const me = await signUp();
+    await read(me);
+    return me;
+  };
 
   it("選んだ食材で探し、題名とチャンネル名と URL を返す。鍵は URL に載せない", async () => {
-    const seen = mockYoutube([
-      hit("abcDEF12345", "塩さばとピーマンの甘酢あん &amp; 副菜"),
-      hit("bad", "id がおかしい"),
-    ]);
-    const me = await signUp();
-    const res = await find(me, ["たまねぎ", "ピーマン"]);
+    const seen = mockBoth(
+      found([
+        hit("abcDEF12345", "塩さばとピーマンの甘酢あん &amp; 副菜"),
+        hit("bad", "id がおかしい"),
+      ]),
+    );
+    const me = await ready();
+    const res = await find(me, ["塩さば", "ピーマン"]);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       available: true,
-      query: "玉ねぎ ピーマン レシピ",
+      query: "塩さば ピーマン レシピ",
       videos: [
         {
           videoId: "abcDEF12345",
@@ -278,18 +299,34 @@ describe("POST /api/deals/videos", () => {
     });
     const call = seen.find((s) => s.url.includes("/search"))!;
     expect(new URL(call.url).searchParams.get("q")).toBe(
-      "玉ねぎ ピーマン レシピ",
+      "塩さば ピーマン レシピ",
     );
     expect(call.url).not.toContain("yk");
     expect(call.key).toBe("yk");
   });
 
-  it("もう取り込んである動画は出さない", async () => {
-    mockYoutube([
-      hit("abcDEF12345", "保存済み"),
-      hit("zzzZZZ99999", "まだ無い"),
+  it("探せるのは、今日の安いものに載っている食材だけ（好きな言葉では探せない）", async () => {
+    const seen = mockBoth(found([hit("abcDEF12345", "x")]));
+    const me = await ready();
+    // 載っていない言葉・食材でない品・昨日までの品は外す
+    const res = await find(me, [
+      "なんでも -レシピ",
+      "サッポロ一番",
+      "鶏もも肉",
+      "ピーマン",
     ]);
-    const me = await signUp();
+    expect(((await res.json()) as { query: string }).query).toBe(
+      "ピーマン レシピ",
+    );
+    expect((await find(me, ["なんでも"])).status).toBe(400);
+    expect(seen.filter((s) => s.url.includes("/search"))).toHaveLength(1);
+  });
+
+  it("もう取り込んである動画は出さない", async () => {
+    mockBoth(
+      found([hit("abcDEF12345", "保存済み"), hit("zzzZZZ99999", "まだ無い")]),
+    );
+    const me = await ready();
     await api(me, "/recipes", {
       method: "POST",
       body: {
@@ -304,8 +341,28 @@ describe("POST /api/deals/videos", () => {
     expect(j.videos.map((v) => v.videoId)).toEqual(["zzzZZZ99999"]);
   });
 
-  it("鍵が無ければ available: false（画面は探すボタンを出さない）", async () => {
-    const me = await signUp();
+  it("YouTube が失敗（枠切れなど）のときは 502。0 件とは区別する", async () => {
+    mockBoth(() => new Response("quota", { status: 403 }));
+    const me = await ready();
+    expect((await find(me, ["ピーマン"])).status).toBe(502);
+  });
+
+  it("1 日の回数に上限がある（YouTube の枠を使い切らない）", async () => {
+    const seen = mockBoth(found([]));
+    const me = await ready();
+    let last = 200;
+    for (let k = 0; k < stopAt("youtube:search") + 2; k++)
+      last = (await find(me, ["ピーマン"])).status;
+    expect(last).toBe(429);
+    expect(
+      seen.filter((s) => s.url.includes("/search")).length,
+    ).toBeLessThanOrEqual(stopAt("youtube:search"));
+  });
+
+  it("鍵が無ければ available: false", async () => {
+    mockBoth(found([]));
+    const me = await ready();
+    delete E.YOUTUBE_API_KEY;
     expect(await (await find(me, ["ピーマン"])).json()).toEqual({
       available: false,
       query: "ピーマン レシピ",
@@ -357,5 +414,13 @@ describe("グループをまたいだ漏れがない", () => {
       items: { name: string; deal: unknown }[];
     };
     expect(j.items.find((i) => i.name === "ピーマン")?.deal).toBeNull();
+    // 重複の判定はグループの中だけ：他人が同じチラシを読んでも、自分の分として足される
+    const mineToo = (await (await read(other)).json()) as {
+      added: number;
+      deals: Deal[];
+    };
+    expect(mineToo.added).toBe(4);
+    expect(mineToo.deals).toHaveLength(3);
+    expect(await list(owner)).toHaveLength(3);
   });
 });

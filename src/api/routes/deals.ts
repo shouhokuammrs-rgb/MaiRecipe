@@ -6,6 +6,7 @@ import {
   DEAL_NAME_MAX,
   DEAL_STORE_MAX,
   dealSearchQuery,
+  isLive,
 } from "../../shared/deals";
 import {
   AiBadOutput,
@@ -17,7 +18,8 @@ import {
   readDealsWithAi,
 } from "../ai";
 import type { AppEnv } from "../app-env";
-import { youtubeSearch } from "../platform/fetch-page";
+import { aiMeter } from "../data/usage";
+import { canSearchYoutube, youtubeSearch } from "../platform/fetch-page";
 
 export const deals = new Hono<AppEnv>();
 
@@ -94,7 +96,7 @@ deals.post("/photo", async (c) => {
     read.items,
     today,
   );
-  const live = read.items.filter((i) => i.from <= today && today <= i.until);
+  const live = read.items.filter((i) => isLive(i, today));
   return c.json({
     ...(await list(c)),
     read: read.items.length,
@@ -120,16 +122,40 @@ const videosSchema = z.object({
 
 /**
  * 選んだ食材で作れる、まだ持っていないレシピの候補を YouTube から探す（押したときだけ）。
- * 保存済みの動画は外す。題名とチャンネル名だけを返し、取り込むかどうかは人が決める
+ * - 探せるのは、今日の安いものに載っている食材だけ（好きな言葉で YouTube を引く口にしない）
+ * - 1 日の回数を数える（YouTube の枠は取り込みと共用なので、使い切らない）
+ * - 保存済みの動画は外す。題名とチャンネル名だけを返し、取り込むかどうかは人が決める
  */
 deals.post("/videos", async (c) => {
   const parsed = videosSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success)
     return c.json({ error: "食材を 1 つ以上選んでください" }, 400);
-  const query = dealSearchQuery(parsed.data.names);
-  if (!query) return c.json({ error: "食材を 1 つ以上選んでください" }, 400);
+  const live = new Set(
+    (await c.var.repo.liveDeals(todayJst()))
+      .filter((d) => d.ingredient)
+      .map((d) => d.name),
+  );
+  const names = parsed.data.names.filter((n) => live.has(n));
+  const query = dealSearchQuery(names);
+  if (!query)
+    return c.json({ error: "今日の安いものから、食材を選んでください" }, 400);
+  if (!canSearchYoutube(c.env))
+    return c.json({ available: false, query, videos: [] });
+  if (!(await aiMeter(c.env).take("youtube:search")))
+    return c.json(
+      {
+        error:
+          "今日は、新しいレシピを探せる回数を使い切りました。明日また探せます。",
+      },
+      429,
+    );
   const hits = await youtubeSearch(c.env, query);
   if (hits === null) return c.json({ available: false, query, videos: [] });
+  if (hits === "error")
+    return c.json(
+      { error: "今は動画を探せませんでした。少し待ってから試してください。" },
+      502,
+    );
   const videos = [];
   for (const h of hits) {
     const url = `https://www.youtube.com/watch?v=${h.videoId}`;

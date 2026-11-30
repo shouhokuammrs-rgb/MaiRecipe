@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   cleanSourceUrl,
   overlapNotice,
@@ -114,17 +114,24 @@ export function Import() {
     setRereadOf(j.recipeId ?? null);
     setResult(jobResult(j));
   };
-  // 「今日の安いもの」などから来たとき（/import?url=…）は、その URL の取り込みを始める（1回だけ）
-  const wantedUrl = params.get("url");
+  // 「今日の安いもの」から来たとき（画面の中の移動で渡された URL）は、その取り込みを始める（1回だけ）。
+  // アドレスの ?url= では受けない（外のリンクを踏んだだけで取り込みが始まらないように）
+  const location = useLocation();
+  const handedUrl =
+    (location.state as { importUrl?: unknown } | null)?.importUrl ?? null;
   const startedUrl = useRef<string | null>(null);
   useEffect(() => {
-    if (!wantedUrl || startedUrl.current === wantedUrl) return;
-    startedUrl.current = wantedUrl;
-    setParams({}, { replace: true });
-    void submitUrl(wantedUrl);
-    // submitUrl は描画のたびに作り直されるので、依存に入れない（URL が変わったときだけ動かす）
+    if (typeof handedUrl !== "string" || startedUrl.current === handedUrl)
+      return;
+    startedUrl.current = handedUrl;
+    // 読み直し・戻るでもう一度始まらないよう、渡された印を外す。うまく始まらなかったときに
+    // やり直せるよう、URL の欄にも入れておく
+    void nav(".", { replace: true, state: null });
+    setUrl(handedUrl);
+    void submitUrl(handedUrl);
+    // submitUrl は描画のたびに作り直されるので、依存に入れない（渡された URL が変わったときだけ動かす）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantedUrl]);
+  }, [handedUrl]);
   // 上の知らせから来たとき（/import?job=…）は、その結果を開く（描画中に1回だけ移す）
   const wanted = params.get("job");
   const wantedJob =
@@ -162,6 +169,8 @@ export function Import() {
       if (activeJob)
         await apiClient.dismissImportJob(activeJob).catch(() => {});
       void qc.invalidateQueries({ queryKey: ["import-jobs"] });
+      // 取り込んだ動画を、「今日の安いもの」の新しいレシピの候補に残さない
+      qc.removeQueries({ queryKey: ["deals", "videos"] });
       await qc.invalidateQueries({ queryKey: ["recipes"] });
       nav(`/recipes/${id}`, { replace: true });
     },

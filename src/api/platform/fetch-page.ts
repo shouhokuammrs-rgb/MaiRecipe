@@ -751,19 +751,23 @@ export async function youtubeTitle(watchUrl: string): Promise<string> {
   }
 }
 
+/** YouTube の鍵があるか（鍵そのものは、このファイルの外に出さない） */
+export const canSearchYoutube = (env: { YOUTUBE_API_KEY?: string }) =>
+  !!env.YOUTUBE_API_KEY;
+
 export type YoutubeHit = { videoId: string; title: string; channel: string };
 
 /**
  * YouTube Data API v3（search.list）で動画を探す（DEC-040。安い食材で作れる新しいレシピの候補）。
  * 返すのは題名とチャンネル名だけ（サムネイル・説明文は持ってこない。DEC-011）。
  * 1 回で API の 1 日の枠（10,000）のうち 100 を使うので、呼ぶのは人が押したときだけ。
- * 鍵が無ければ null、失敗・枠切れは空
+ * 鍵が無ければ null、失敗・枠切れは "error"（0 件と区別する）
  */
 export async function youtubeSearch(
   env: { YOUTUBE_API_KEY?: string },
   query: string,
   max = 8,
-): Promise<YoutubeHit[] | null> {
+): Promise<YoutubeHit[] | "error" | null> {
   const key = env.YOUTUBE_API_KEY;
   if (!key) return null;
   const u = new URL("https://www.googleapis.com/youtube/v3/search");
@@ -783,7 +787,7 @@ export async function youtubeSearch(
     );
     if (!res.ok) {
       await res.body?.cancel();
-      return [];
+      return "error";
     }
     const j = (await res.json()) as {
       items?: {
@@ -809,7 +813,7 @@ export async function youtubeSearch(
     }
     return out;
   } catch {
-    return [];
+    return "error";
   }
 }
 

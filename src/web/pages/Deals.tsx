@@ -17,6 +17,8 @@ import { DEAL_SEARCH_TERMS_MAX, DEAL_STORE_MAX } from "../../shared/deals";
 
 // 今日の安いものから決める（DEC-040）：写真から読む → 食材を選ぶ → 作れるレシピ → 献立へ
 const STORE_KEY = "mairecipe:deal-store";
+/** URL の use に食材の名前を並べるときの区切り（名前に出てこない文字） */
+const USE_SEP = "\u001f";
 const lastStore = () => {
   try {
     return localStorage.getItem(STORE_KEY) ?? "";
@@ -78,14 +80,22 @@ export function Deals() {
   const others = deals.filter((d) => !d.ingredient);
   const picked = useMemo(() => {
     const live = new Set(deals.filter((d) => d.ingredient).map((d) => d.name));
-    return (params.get("use") ?? "").split(",").filter((n) => n && live.has(n));
+    return (params.get("use") ?? "")
+      .split(USE_SEP)
+      .filter((n) => n && live.has(n));
   }, [params, deals]);
-  const asked = params.get("new") === "1" && picked.length > 0;
+  // 新しいレシピを探すのは、押したときだけ（URL には置かない。開いただけ・読み直しただけで探さない）。
+  // 食材を変えたら押し直し。前に探した結果が手元に残っていれば、押さなくても出す
+  const [pressedFor, setPressedFor] = useState<string | null>(null);
+  const pickedKey = picked.join(USE_SEP);
+  const videosKey = ["deals", "videos", picked];
+  const asked =
+    picked.length > 0 &&
+    (pressedFor === pickedKey || qc.getQueryData(videosKey) !== undefined);
   const setPicked = (names: string[]) => {
-    const next: Record<string, string> = {};
-    if (names.length) next.use = names.join(",");
-    // 食材を変えたら、新しいレシピは探し直してもらう（押したときだけ探す）
-    setParams(next, { replace: true });
+    setParams(names.length ? { use: names.join(USE_SEP) } : {}, {
+      replace: true,
+    });
     setChosen(new Set());
     setAdded(null);
   };
@@ -103,7 +113,7 @@ export function Deals() {
     enabled: picked.length > 0,
   });
   const videos = useQuery({
-    queryKey: ["deals", "videos", picked],
+    queryKey: videosKey,
     queryFn: () => apiClient.dealVideos(picked),
     enabled: asked,
     staleTime: Infinity,
@@ -201,7 +211,9 @@ export function Deals() {
                 {read.data.read} 品を読みました。
                 {read.data.notToday > 0 &&
                   `そのうち ${read.data.notToday} 品は今日の値段ではないので、下には出していません。`}
-                {read.data.added === 0 && "（前に読んだものと同じでした）"}
+                {read.data.read === read.data.notToday
+                  ? "今日の値段の品は、写っていませんでした。"
+                  : read.data.added === 0 && "（前に読んだものと同じでした）"}
                 値段は読み違えることがあるので、買う前に店で確かめてください。
               </p>
             )}
@@ -232,7 +244,7 @@ export function Deals() {
                     <button
                       type="button"
                       aria-pressed={on}
-                      aria-label={`${d.name}を使う`}
+                      aria-label={`${d.name}を使う（${yen(d)}${d.detail ? `・${d.detail}` : ""}）`}
                       onClick={() => toggle(d.name)}
                       className="flex min-h-12 min-w-0 flex-1 items-center gap-3 py-2 pr-2 pl-3.5 text-left"
                     >
@@ -285,7 +297,7 @@ export function Deals() {
           )}
           {others.length > 0 && (
             <details className="rounded-2xl border border-line-soft bg-card px-3.5 py-2.5">
-              <summary className="min-h-8 cursor-pointer text-[13px] font-bold">
+              <summary className="flex min-h-11 cursor-pointer items-center text-[13px] font-bold">
                 食材でないもの（{others.length} 品）
               </summary>
               <ul className="mt-1 flex flex-col">
@@ -306,6 +318,8 @@ export function Deals() {
               </ul>
             </details>
           )}
+          {remove.isError && <ErrorState error={remove.error} />}
+          {clear.isError && <ErrorState error={clear.error} />}
           {deals.length > 0 &&
             (sure ? (
               <div className="flex items-center gap-2">
@@ -451,20 +465,20 @@ export function Deals() {
                     `（探すのは、はじめの ${DEAL_SEARCH_TERMS_MAX} つの食材で）`}
                   。
                 </p>
-                <SecondaryButton
-                  onClick={() =>
-                    setParams(
-                      { use: picked.join(","), new: "1" },
-                      { replace: true },
-                    )
-                  }
-                >
+                <SecondaryButton onClick={() => setPressedFor(pickedKey)}>
                   新しいレシピを探す
                 </SecondaryButton>
               </>
             )}
             {asked && videos.isPending && <Loading label="探しています…" />}
-            {asked && videos.isError && <ErrorState error={videos.error} />}
+            {asked && videos.isError && (
+              <>
+                <ErrorState error={videos.error} />
+                <SecondaryButton onClick={() => void videos.refetch()}>
+                  もう一度探す
+                </SecondaryButton>
+              </>
+            )}
             {asked && videos.data && !videos.data.available && (
               <Empty>
                 今は動画を探せない設定です。レシピの URL
@@ -494,7 +508,7 @@ export function Deals() {
                         <button
                           type="button"
                           onClick={() =>
-                            nav(`/import?url=${encodeURIComponent(v.url)}`)
+                            nav("/import", { state: { importUrl: v.url } })
                           }
                           className="h-11 rounded-full bg-ink px-4 text-[13px] font-bold text-white"
                         >

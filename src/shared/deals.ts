@@ -1,12 +1,15 @@
 // 今日の安いもの（DEC-040）。チラシのスクショや店頭の値札の写真から、AI が品名と値段を読む。
 // 読んだ結果は、作れるレシピを探す言葉と、買い物リストの値段の印に使う。
 import { canonicalName } from "./ingredients";
-import { foodForCanonical } from "./nutrition";
 
 export const DEAL_ITEMS_MAX = 80;
 export const DEAL_PRICE_MAX = 99_999;
 export const DEAL_NAME_MAX = 40;
 export const DEAL_STORE_MAX = 30;
+/** 値段を覚えておく日数の上限（チラシはふつう 1 週間ほど。読み違いの遠い日付を残さない） */
+export const DEAL_DAYS_MAX = 14;
+/** 1 つのグループで覚えておく品の上限 */
+export const DEAL_ROWS_MAX = 300;
 /** 新しいレシピを探すときに使う食材の数（多いと、どれにも合わない動画ばかりになる） */
 export const DEAL_SEARCH_TERMS_MAX = 3;
 
@@ -51,16 +54,74 @@ const isDay = (x: unknown): x is string =>
   !Number.isNaN(Date.parse(`${x}T00:00:00Z`)) &&
   new Date(`${x}T00:00:00Z`).toISOString().slice(0, 10) === x;
 
-const text = (x: unknown, max: number) =>
-  typeof x === "string" ? x.replace(/\s+/g, " ").trim().slice(0, max) : "";
+const plusDays = (day: string, n: number) =>
+  new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
 
+/** 制御文字と、見えない・向きを変える文字か（AI の返事や写真の中の文字が、そのまま画面や DB に入らないように） */
+function isHidden(ch: string): boolean {
+  const c = ch.codePointAt(0)!;
+  return (
+    c <= 0x1f ||
+    (c >= 0x7f && c <= 0x9f) ||
+    (c >= 0x200b && c <= 0x200f) ||
+    (c >= 0x202a && c <= 0x202e) ||
+    (c >= 0x2066 && c <= 0x2069)
+  );
+}
+
+/** 見えない文字を空白にし、空白をそろえ、文字（コードポイント）の数で切る */
+const text = (x: unknown, max: number) =>
+  typeof x === "string"
+    ? Array.from(
+        Array.from(x.normalize("NFKC"))
+          .map((ch) => (isHidden(ch) ? " " : ch))
+          .join("")
+          .replace(/\s+/g, " ")
+          .trim(),
+      )
+        .slice(0, max)
+        .join("")
+        .trim()
+    : "";
+
+/**
+ * 値段を整数の円にする。null = 値段の無い品（30%引き）、undefined = 読み違いなので行ごと捨てる。
+ * 文字なら「税込」の数字を優先し、無ければ最初の数字（"本体129円(税込139円)" → 139、"98円/100g" → 98）
+ */
 function price(x: unknown): number | null | undefined {
-  if (x === null || x === undefined || x === "") return null;
-  const n = typeof x === "string" ? Number(x.replace(/[,，円¥￥\s]/g, "")) : x;
-  if (typeof n !== "number" || !Number.isFinite(n)) return null;
+  if (x === null || x === undefined) return null;
+  let n: number;
+  if (typeof x === "number") n = x;
+  else if (typeof x === "string") {
+    const s = x.normalize("NFKC").replace(/[,\s]/g, "");
+    // 「30%引き」「2割引」「半額」は値段ではない
+    if (!/\d/.test(s) || /[%％割]|引き?$|半額/.test(s)) return null;
+    const m = s.match(/税込(\d+)/) ?? s.match(/(\d+)/);
+    n = Number(m![1]);
+  } else return undefined;
+  if (!Number.isFinite(n)) return undefined;
+  n = Math.round(n);
   // 0 円・けた違いは読み違いなので、その行ごと捨てる
-  if (n <= 0 || n > DEAL_PRICE_MAX) return undefined;
-  return Math.round(n);
+  return n <= 0 || n > DEAL_PRICE_MAX ? undefined : n;
+}
+
+/**
+ * 買える期間を決める。分からないものは、読んだ日だけ（古い値段をいつまでも出さない）。
+ * - 両方正しい → そのまま。片方だけ正しい → その 1 日だけ
+ * - 終わりは、今日から DEAL_DAYS_MAX 日先まで（読み違いの「2099年まで」を残さない）
+ */
+function period(from: unknown, until: unknown, today: string) {
+  const f = isDay(from) ? from : null;
+  const u = isDay(until) ? until : null;
+  let a = f ?? u ?? today;
+  let b = u ?? f ?? today;
+  if (a > b) a = b = today;
+  const cap = plusDays(today, DEAL_DAYS_MAX);
+  if (b > cap) b = cap;
+  if (a > b) a = b;
+  return { from: a, until: b };
 }
 
 /** AI の返事から、店の名前と品を読む。品が 1 つも無ければ null */
@@ -87,16 +148,14 @@ export function parseDeals(
     const name = text(r.name, DEAL_NAME_MAX);
     const p = price(r.price);
     if (!name || p === undefined) continue;
-    // 日付がそろって正しいときだけ使う。分からないものは、読んだ日だけ（古い値段をいつまでも出さない）
-    const ok = isDay(r.from) && isDay(r.until) && r.from <= r.until;
     const item: DealItem = {
       name,
       label: text(r.label, DEAL_NAME_MAX) || name,
       detail: text(r.detail, DEAL_NAME_MAX),
       price: p,
-      from: ok ? (r.from as string) : today,
-      until: ok ? (r.until as string) : today,
-      ingredient: r.ingredient !== false,
+      ...period(r.from, r.until, today),
+      // はっきり「食材でない」と言われたときだけ外す（"false"・0 も）
+      ingredient: ![false, "false", 0, "0"].includes(r.ingredient as never),
     };
     const key = `${item.name}|${item.detail}|${item.price}|${item.from}|${item.until}`;
     if (seen.has(key)) continue;
@@ -113,19 +172,20 @@ export function isLive(d: { from: string; until: string }, today: string) {
   return d.from <= today && today <= d.until;
 }
 
-/** 同じ食材かを比べるための名前（成分表の食材に当たればそれ。たまねぎ → 玉ねぎ、とりもも肉 → 鶏もも肉） */
-export function dealKey(name: string): string {
-  const c = canonicalName(name);
-  return foodForCanonical(c)?.key ?? c;
-}
-
 export type DealHit = {
   price: number | null;
   detail: string;
   store: string;
 };
 
-/** 買い物リストの品に当たる、今日の安い品（複数あれば安い方）。無ければ null */
+/**
+ * 買い物リストの品に当たる、今日の安い品。無ければ null。
+ * - 名寄せした名前が同じときだけ当てる（玉ねぎ ← たまねぎ）。「豚こま」に「豚もも」、
+ *   「サラダ油」に「オリーブオイル」のような、近いが別の品の値段は付けない
+ * - 当たる品がいくつもあるときは、新しく読んだ品。同じ量の書き方の中でだけ、安い方を選ぶ
+ *   （「100gあたり 98円」と「1パック 398円」は比べられない）
+ * deals は新しく読んだ順に渡す
+ */
 export function dealFor<
   T extends {
     name: string;
@@ -135,12 +195,16 @@ export function dealFor<
     ingredient: boolean;
   },
 >(name: string, deals: T[]): DealHit | null {
-  const key = dealKey(name);
-  const hits = deals
-    .filter((d) => d.ingredient && dealKey(d.name) === key)
-    .sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity));
-  const d = hits[0];
-  return d ? { price: d.price, detail: d.detail, store: d.store } : null;
+  const key = canonicalName(name);
+  const hits = deals.filter(
+    (d) => d.ingredient && canonicalName(d.name) === key,
+  );
+  const first = hits[0];
+  if (!first) return null;
+  const d = hits
+    .filter((h) => h.detail === first.detail)
+    .sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity))[0]!;
+  return { price: d.price, detail: d.detail, store: d.store };
 }
 
 /** 新しいレシピを探す言葉（選んだ食材を名寄せして 3 つまで + 「レシピ」）。食材が無ければ空文字 */
