@@ -390,6 +390,32 @@ export const pantryItems = sqliteTable(
   (t) => [uniqueIndex("pantry_items_name_uq").on(t.groupId, t.name)],
 );
 
+// ---- 今日の安いもの（DEC-040）。チラシ・値札の写真から読んだ品。期間を過ぎた行は、次に読んだときに消す
+export const deals = sqliteTable(
+  "deals",
+  {
+    id: text("id").primaryKey(),
+    groupId: text("group_id")
+      .notNull()
+      .references(() => groups.id, { onDelete: "cascade" }),
+    /** どの店か（人が入れた名前。空でもよい） */
+    store: text("store").notNull().default(""),
+    /** 料理の材料としての名前（鶏もも肉） */
+    name: text("name").notNull(),
+    /** チラシに書いてあった名前（国産若どりもも肉） */
+    label: text("label").notNull(),
+    detail: text("detail").notNull().default(""),
+    /** 税込の円。値段の無い品（30%引き）は null */
+    price: integer("price"),
+    /** この値段で買える期間 YYYY-MM-DD（両端を含む） */
+    fromDay: text("from_day").notNull(),
+    untilDay: text("until_day").notNull(),
+    ingredient: integer("ingredient", { mode: "boolean" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("deals_group_until_idx").on(t.groupId, t.untilDay)],
+);
+
 // ---- 冷蔵庫の置き場所を手で直した記録（DEC-033）。食材の名前ごと。使い切って消えても覚えておき、
 // 次に同じ名前が入ったときもその室に出す。無ければ名前から決める（fridgeZone）
 export const pantryZonePrefs = sqliteTable(

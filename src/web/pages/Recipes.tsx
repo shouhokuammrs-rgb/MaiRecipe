@@ -6,6 +6,7 @@ import {
   Search,
   ShoppingBasket,
   SquarePen,
+  Tag,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -91,6 +92,13 @@ export function Recipes() {
             材料から探す
           </Link>
         </div>
+        <Link
+          to="/deals"
+          className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-field bg-card text-[13px] font-bold"
+        >
+          <Tag className="size-4 text-accent" />
+          今日の安いものから決める
+        </Link>
         <Link
           to="/nutrition"
           className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-field bg-card text-[13px] font-bold"

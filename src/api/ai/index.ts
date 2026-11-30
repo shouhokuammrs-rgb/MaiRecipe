@@ -49,6 +49,11 @@ import {
 import { runWorkersAi, type WorkersAiBinding } from "../platform/workers-ai";
 import { aiMeter } from "../data/usage";
 import type { UsageKey } from "../../shared/ai-usage";
+import {
+  buildDealsPrompt,
+  parseDeals,
+  type DealItem,
+} from "../../shared/deals";
 import { AiQuotaExceeded, AiUnavailable } from "../platform/workers-ai";
 
 export { AiQuotaExceeded, AiUnavailable } from "../platform/workers-ai";
@@ -110,6 +115,12 @@ const TASKS = {
     provider: "gemini",
     model: "gemini-3.6-flash",
     maxTokens: 1024,
+  },
+  /** チラシ・値札の写真から、安い品と値段（DEC-040。品が多いチラシでも書き切れるように） */
+  read_deals: {
+    provider: "gemini",
+    model: "gemini-3.6-flash",
+    maxTokens: 8192,
   },
   watch_video: {
     provider: "gemini",
@@ -458,5 +469,33 @@ export async function readMealPhotoWithAi(
   }
   const out = parseMealPhoto(raw);
   if (!out) throw new AiBadOutput("写真から料理を読み取れませんでした");
+  return out;
+}
+
+/** チラシ・値札の写真から、安い品と値段を読む（DEC-040）。写真は保存しない。読めなければ AiBadOutput */
+export async function readDealsWithAi(
+  env: AiEnv,
+  photo: { body: ReadableStream<Uint8Array>; length: number },
+  today: string,
+): Promise<{ store: string; items: DealItem[] }> {
+  if (!hasGemini(env))
+    throw new AiUnavailable("写真を読む AI の鍵がありません");
+  const task = TASKS.read_deals;
+  await takeOrThrow(env, "gemini:read_deals");
+  let raw: string;
+  try {
+    raw = await runGeminiImage(
+      env,
+      task.model,
+      buildDealsPrompt(today),
+      photo,
+      task.maxTokens,
+    );
+  } catch (e) {
+    if (e instanceof PhotoUnreadable) throw new AiBadOutput(e.message);
+    throw e;
+  }
+  const out = parseDeals(raw, today);
+  if (!out) throw new AiBadOutput("写真から品と値段を読み取れませんでした");
   return out;
 }

@@ -30,3 +30,14 @@ export async function shrinkImage(file: File): Promise<Blob> {
   }
   throw new Error("画像が大きすぎます。別の写真を選んでください");
 }
+
+/** 縮めた JPEG を base64 の文字にする（"data:image/jpeg;base64," を外す） */
+export async function toBase64(blob: Blob): Promise<string> {
+  const url = await new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(new Error("写真を読めませんでした"));
+    r.readAsDataURL(blob);
+  });
+  return url.slice(url.indexOf(",") + 1);
+}

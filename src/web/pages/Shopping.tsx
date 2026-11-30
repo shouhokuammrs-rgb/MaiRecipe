@@ -379,6 +379,13 @@ function ShopRow({
             <span>{i.name}</span>
             <span className="shrink-0 font-bold">{i.amount}</span>
           </span>
+          {i.deal && !i.have && (
+            <span className="self-start rounded-full bg-herb-soft px-2 py-0.5 text-[11px] font-bold text-herb">
+              今日 {i.deal.store || "安い"}
+              {i.deal.price !== null && ` ${i.deal.price}円`}
+              {i.deal.detail && `（${i.deal.detail}）`}
+            </span>
+          )}
           <span className="text-[11px] text-sub">
             {i.recipes.join("・")}
             {i.merged.length > 0 && `（${i.merged.join("・")} もまとめました）`}

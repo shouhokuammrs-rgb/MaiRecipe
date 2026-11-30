@@ -10,6 +10,8 @@ export type UsageKey =
   | "gemini:memo_apply"
   | "gemini:read_photo"
   | "gemini:meal_photo"
+  | "gemini:read_deals"
+  | "youtube:search"
   | "workers-ai:memo_apply"
   | "gemini:plan_suggest"
   | "workers-ai:plan_suggest"
@@ -37,6 +39,9 @@ export const AI_BUDGETS: Record<UsageKey, { label: string; perDay: number }> = {
   },
   "gemini:read_photo": { label: "写真から読む（Gemini）", perDay: 30 },
   "gemini:meal_photo": { label: "食事の写真（Gemini）", perDay: 30 },
+  "gemini:read_deals": { label: "チラシ・値札を読む（Gemini）", perDay: 20 },
+  // YouTube の 1 日の枠は 10,000。探すのは 1 回 100 なので、40 回で 4,000（残りは取り込みの題名・概要欄に残す）
+  "youtube:search": { label: "新しいレシピを探す（YouTube）", perDay: 40 },
   "workers-ai:memo_apply": {
     label: "メモから変更案の予備（Workers AI）",
     perDay: 30,
@@ -49,6 +54,7 @@ export const AI_BUDGETS: Record<UsageKey, { label: string; perDay: number }> = {
  */
 const DAY_ZONE: Record<string, string> = {
   gemini: "America/Los_Angeles",
+  youtube: "America/Los_Angeles",
   "workers-ai": "UTC",
 };
 
