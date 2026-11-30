@@ -1,3 +1,4 @@
+import { dealFor } from "../../shared/deals";
 import { Hono } from "hono";
 import { MEALS, type Meal } from "../../shared/constants";
 import { addDays, isDate, todayJst } from "../../shared/dates";
@@ -214,18 +215,21 @@ shopping.get("/", async (c) => {
   const days = Math.min(Math.max(Number(c.req.query("days") ?? 7) || 7, 1), 14);
   const from = today;
   const to = addDays(today, days - 1);
-  const [sources, pantry, out, people, sections] = await Promise.all([
+  const [sources, pantry, out, people, sections, deals] = await Promise.all([
     c.var.repo.shoppingSources(from, to),
     c.var.repo.pantryNames(),
     c.var.repo.seasoningsOut(),
     c.var.repo.householdServings(),
     c.var.repo.shopOrder(),
+    c.var.repo.liveDeals(today),
   ]);
   // 人数の分かるレシピは、ふだん作る人数に合わせて換算する。売り場は家ごとの並び（DEC-032）
   const items = aggregateShopping(sources, people, sections).map((i) => ({
     ...i,
     // 調味料はいつも家にある扱い（「家にない」印が付いたときだけ買う）。ほかは冷蔵庫にあるか
     have: i.staple ? !out.has(i.name) : pantry.has(i.name),
+    // 今日の安いものに当たる品には、値段と店を添える（DEC-040）。無ければ null
+    deal: dealFor(i.name, deals),
   }));
   // 人数の分からないレシピは換算できないので、元の分量のままと知らせる
   const unscaled = [

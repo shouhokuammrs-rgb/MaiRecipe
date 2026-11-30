@@ -3,18 +3,7 @@ import { Camera, Image as ImageIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { apiClient, type ImportResult } from "@/api/client";
 import { PrimaryButton, SecondaryButton } from "@/components/common";
-import { shrinkImage } from "@/lib/image";
-
-/** 縮めた JPEG を base64 の文字にする（"data:image/jpeg;base64," を外す） */
-async function toBase64(blob: Blob): Promise<string> {
-  const url = await new Promise<string>((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result));
-    r.onerror = () => reject(new Error("写真を読めませんでした"));
-    r.readAsDataURL(blob);
-  });
-  return url.slice(url.indexOf(",") + 1);
-}
+import { shrinkImage, toBase64 } from "@/lib/image";
 
 /**
  * 料理本・レシピカードの写真から読む（#15）。写真は端末で縮めてから送り、MaiRecipe には保存しない。

@@ -9,7 +9,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   cleanSourceUrl,
@@ -114,6 +114,17 @@ export function Import() {
     setRereadOf(j.recipeId ?? null);
     setResult(jobResult(j));
   };
+  // 「今日の安いもの」などから来たとき（/import?url=…）は、その URL の取り込みを始める（1回だけ）
+  const wantedUrl = params.get("url");
+  const startedUrl = useRef<string | null>(null);
+  useEffect(() => {
+    if (!wantedUrl || startedUrl.current === wantedUrl) return;
+    startedUrl.current = wantedUrl;
+    setParams({}, { replace: true });
+    void submitUrl(wantedUrl);
+    // submitUrl は描画のたびに作り直されるので、依存に入れない（URL が変わったときだけ動かす）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantedUrl]);
   // 上の知らせから来たとき（/import?job=…）は、その結果を開く（描画中に1回だけ移す）
   const wanted = params.get("job");
   const wantedJob =

@@ -750,3 +750,75 @@ export async function youtubeTitle(watchUrl: string): Promise<string> {
     return "";
   }
 }
+
+export type YoutubeHit = { videoId: string; title: string; channel: string };
+
+/**
+ * YouTube Data API v3（search.list）で動画を探す（DEC-040。安い食材で作れる新しいレシピの候補）。
+ * 返すのは題名とチャンネル名だけ（サムネイル・説明文は持ってこない。DEC-011）。
+ * 1 回で API の 1 日の枠（10,000）のうち 100 を使うので、呼ぶのは人が押したときだけ。
+ * 鍵が無ければ null、失敗・枠切れは空
+ */
+export async function youtubeSearch(
+  env: { YOUTUBE_API_KEY?: string },
+  query: string,
+  max = 8,
+): Promise<YoutubeHit[] | null> {
+  const key = env.YOUTUBE_API_KEY;
+  if (!key) return null;
+  const u = new URL("https://www.googleapis.com/youtube/v3/search");
+  u.searchParams.set("part", "snippet");
+  u.searchParams.set("type", "video");
+  u.searchParams.set("q", query);
+  u.searchParams.set("maxResults", String(max));
+  u.searchParams.set("regionCode", "JP");
+  u.searchParams.set("relevanceLanguage", "ja");
+  u.searchParams.set("safeSearch", "moderate");
+  try {
+    // 鍵は URL に載せない（ログ・トレースに URL が残っても鍵が出ないように）
+    const res = await fetchWithTimeout(
+      u.toString(),
+      { headers: { "x-goog-api-key": key } },
+      5000,
+    );
+    if (!res.ok) {
+      await res.body?.cancel();
+      return [];
+    }
+    const j = (await res.json()) as {
+      items?: {
+        id?: { videoId?: unknown };
+        snippet?: { title?: unknown; channelTitle?: unknown };
+      }[];
+    };
+    const out: YoutubeHit[] = [];
+    for (const it of j.items ?? []) {
+      const videoId = it.id?.videoId;
+      const title = it.snippet?.title;
+      if (typeof videoId !== "string" || !/^[\w-]{11}$/.test(videoId)) continue;
+      if (typeof title !== "string" || !title.trim()) continue;
+      const channel = it.snippet?.channelTitle;
+      out.push({
+        videoId,
+        title: decodeEntities(title).slice(0, 120),
+        channel:
+          typeof channel === "string"
+            ? decodeEntities(channel).slice(0, 60)
+            : "",
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** search.list の題名は HTML の実体参照（&amp; &quot; &#39;）で返ることがある */
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+}

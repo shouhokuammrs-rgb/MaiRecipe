@@ -216,6 +216,25 @@ export type GroupInfo = {
 export type MyInvite = { id: string; groupName: string; invitedBy: string };
 export type AcceptResult = { movedRecipes: number };
 
+export type Deal = {
+  id: string;
+  store: string;
+  name: string;
+  label: string;
+  detail: string;
+  price: number | null;
+  from: string;
+  until: string;
+  ingredient: boolean;
+};
+export type DealsResponse = { today: string; deals: Deal[] };
+export type DealVideo = {
+  videoId: string;
+  title: string;
+  channel: string;
+  url: string;
+};
+
 export type ShopItem = {
   key: string;
   name: string;
@@ -226,6 +245,8 @@ export type ShopItem = {
   recipes: string[];
   merged: string[];
   have: boolean;
+  /** 今日の安いものに当たる品の値段と店（DEC-040。古いサーバーの答えには無い） */
+  deal?: { price: number | null; detail: string; store: string } | null;
 };
 
 export type PantryItem = {
@@ -361,6 +382,30 @@ export const apiClient = {
     call<{ recipes: NutritionRecipe[] }>("/recipes/nutrition").then(
       (r) => r.recipes,
     ),
+  // ---- 今日の安いもの（DEC-040）
+  deals: () => call<DealsResponse>("/deals"),
+  /** チラシ・値札の写真（縮めた JPEG の base64）から読む。AI を 1 回使う */
+  readDeals: (jpegBase64: string, store: string) =>
+    call<DealsResponse & { read: number; added: number; notToday: number }>(
+      `/deals/photo?store=${encodeURIComponent(store)}`,
+      {
+        method: "POST",
+        body: jpegBase64,
+        headers: { "content-type": "text/plain" },
+      },
+    ),
+  deleteDeal: (id: string) =>
+    call<DealsResponse>(`/deals/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  clearDeals: () => call<DealsResponse>("/deals", { method: "DELETE" }),
+  /** 選んだ食材で作れる、まだ持っていないレシピの候補（YouTube）。押したときだけ */
+  dealVideos: (names: string[]) =>
+    call<{ available: boolean; query: string; videos: DealVideo[] }>(
+      "/deals/videos",
+      { method: "POST", json: { names } },
+    ),
+
   find: (terms: string[]) =>
     call<{ results: FindResult[] }>("/recipes/find", {
       method: "POST",

@@ -3,6 +3,7 @@
 // D1 には RLS が無いので、ここで必ず group_id を条件に入れる（docs/spec.md §6）。
 // D1 は1つのクエリに渡せる値が100個までなので、id の IN リストは使わず group_id で絞る。
 import type { ShopSection } from "../../shared/constants";
+import type { DealItem } from "../../shared/deals";
 import { resolveShopOrder } from "../../shared/shop-order";
 import {
   and,
@@ -1585,6 +1586,93 @@ export function forGroup(db: Db, groupId: string) {
             eq(s.pantryItems.name, canonicalName(name)),
           ),
         );
+    },
+
+    // ---- 今日の安いもの（DEC-040）
+    /** 今日その値段で買える品（新しく読んだ順） */
+    async liveDeals(today: string) {
+      const rows = await db
+        .select()
+        .from(s.deals)
+        .where(
+          and(
+            eq(s.deals.groupId, groupId),
+            lte(s.deals.fromDay, today),
+            gte(s.deals.untilDay, today),
+          ),
+        )
+        .orderBy(desc(s.deals.createdAt), asc(s.deals.id));
+      return rows.map((r) => ({
+        id: r.id,
+        store: r.store,
+        name: r.name,
+        label: r.label,
+        detail: r.detail,
+        price: r.price,
+        from: r.fromDay,
+        until: r.untilDay,
+        ingredient: r.ingredient,
+      }));
+    },
+
+    /**
+     * 読んだ品を足す。期間を過ぎた行はここで片づける。
+     * 同じ店・同じ品・同じ値段・同じ期間の行がもうあれば足さない（同じチラシを 2 回読んでも増えない）
+     */
+    async addDeals(store: string, items: DealItem[], today: string) {
+      const have = await db
+        .select()
+        .from(s.deals)
+        .where(eq(s.deals.groupId, groupId));
+      const sig = (d: {
+        store: string;
+        name: string;
+        detail: string;
+        price: number | null;
+        from: string;
+        until: string;
+      }) => [d.store, d.name, d.detail, d.price, d.from, d.until].join("|");
+      const seen = new Set(
+        have.map((r) => sig({ ...r, from: r.fromDay, until: r.untilDay })),
+      );
+      const rows = items
+        .filter((i) => i.until >= today && !seen.has(sig({ ...i, store })))
+        .map((i) => ({
+          id: newId(),
+          groupId,
+          store,
+          name: i.name,
+          label: i.label,
+          detail: i.detail,
+          price: i.price,
+          fromDay: i.from,
+          untilDay: i.until,
+          ingredient: i.ingredient,
+        }));
+      const old = and(
+        eq(s.deals.groupId, groupId),
+        lt(s.deals.untilDay, today),
+      );
+      // D1 は 1 文に 100 個までしか値を渡せないので、小分けにして入れる
+      const chunks: (typeof rows)[] = [];
+      for (let k = 0; k < rows.length; k += 8)
+        chunks.push(rows.slice(k, k + 8));
+      const stmts = [
+        db.delete(s.deals).where(old),
+        ...chunks.map((c) => db.insert(s.deals).values(c)),
+      ];
+      await db.batch(stmts as [(typeof stmts)[number], ...typeof stmts]);
+      return rows.length;
+    },
+
+    async deleteDeal(id: string) {
+      await db
+        .delete(s.deals)
+        .where(and(eq(s.deals.id, id), eq(s.deals.groupId, groupId)));
+    },
+
+    async clearDeals() {
+      await db.delete(s.deals).where(eq(s.deals.groupId, groupId));
     },
 
     async pantryNames(): Promise<Set<string>> {

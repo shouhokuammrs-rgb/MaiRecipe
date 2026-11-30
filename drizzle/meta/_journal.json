@@ -148,6 +148,13 @@
       "when": 1794993437033,
       "tag": "0020_import_jobs_bulk",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1796025826731,
+      "tag": "0021_deals",
+      "breakpoints": true
     }
   ]
 }
